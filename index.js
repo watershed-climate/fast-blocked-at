@@ -7,21 +7,14 @@ const fs = require('fs');
 const path = require('path');
 
 // Installs never compile, so load the prebuilt binary for this platform and
-// Node ABI; see "Prebuilt binaries" in README.md.
-function loadAddon() {
-    const target = `${process.platform}-${process.arch}`;
-    const abi = process.versions.modules;
-    const binary = path.join(__dirname, 'prebuilds', target, `node.abi${abi}.node`);
-    if (!fs.existsSync(binary)) {
-        throw new Error(
-            `fast-blocked-at has no prebuilt binary for ${target} on Node ABI ${abi} (Node ${process.version}). ` +
-            'See "Prebuilt binaries" in its README.md.'
-        );
-    }
-    return require(binary);
-}
+// Node ABI; see "Prebuilt binaries" in README.md. Without one (for example on a
+// new Node major before its binaries are added), block detection is turned off
+// rather than failing every process that imports this package.
+const target = `${process.platform}-${process.arch}`;
+const abi = process.versions.modules;
+const binary = path.join(__dirname, 'prebuilds', target, `node.abi${abi}.node`);
+const addon = fs.existsSync(binary) ? require(binary) : null;
 
-const addon = loadAddon();
 module.exports = function (callback, options) {
     const {interval, threshold} = options;
     if (typeof callback !== 'function') {
@@ -32,6 +25,13 @@ module.exports = function (callback, options) {
     }
     if (typeof threshold !== 'number' || threshold <= 0 || threshold > Number.MAX_SAFE_INTEGER) {
         throw new Error("invalid value for threshold");
+    }
+    if (!addon) {
+        console.warn(
+            `fast-blocked-at: no prebuilt binary for ${target} on Node ABI ${abi} (Node ${process.version}), ` +
+            'so event-loop block detection is off. See "Prebuilt binaries" in its README.md.'
+        );
+        return;
     }
     if (!addon.startWatchdog(callback, interval, threshold)) {
         throw new Error("attempted to start addon twice");

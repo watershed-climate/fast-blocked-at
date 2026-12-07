@@ -63,9 +63,10 @@ this package runs no install script and needs no compiler.
 Shipped platforms: `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`.
 The Linux binaries are built in `manylinux_2_28` containers and need glibc 2.28
 or newer, the same as Node 24 itself (Debian 10+, Ubuntu 20.04+, RHEL 8+).
-There are no builds for musl (Alpine) or Windows; on those, or on a Node
-version with no matching binary, `require('fast-blocked-at')` throws an error
-naming the missing platform and ABI.
+There are no builds for musl (Alpine) or Windows. On those, or on a Node
+version with no matching binary, calling the exported function logs a warning
+naming the missing platform and ABI and does nothing else, so block detection
+is off but the process keeps running.
 
 ### When to rebuild
 
@@ -77,23 +78,31 @@ naming the missing platform and ABI.
 
 ### How to rebuild
 
-On an Apple Silicon Mac with Docker running, and with the Node major from
-`.node-version` installed:
+Release binaries are built in CI, by the "Build prebuilt binaries" workflow
+(`.github/workflows/prebuilds.yml`). It builds each platform on a GitHub-hosted
+runner (Linux in `manylinux_2_28` containers), smoke-tests it, records build
+provenance, and commits the binaries to the branch it ran on.
 
-1. Update `.node-version` if you're moving to a new Node major.
-2. Run `npm run build:prebuilds`. It builds the macOS binaries locally with
-   Apple's toolchain and the Linux binaries in `manylinux_2_28` containers,
-   smoke-tests each one, and prints their SHA-256 checksums.
-3. Run `npm test`.
-4. Bump `version` in `package.json`, commit it together with the new files in
-   `prebuilds/` on a branch, and open a PR. Never push to `main`. Put the
-   checksums and the commit you built from in the PR description. When moving
-   to a new Node major, keep the previous major's files until every consumer
-   has upgraded.
-5. After the PR merges, tag the merged commit with the new version, e.g.
+1. On a branch, update `.node-version` if you're moving to a new Node major, and
+   bump `version` in `package.json`.
+2. Push the branch and run the workflow on it:
+   `gh workflow run prebuilds.yml --ref <branch>`. The run's summary lists the
+   binaries' SHA-256 checksums. When moving to a new Node major, the previous
+   major's files stay in `prebuilds/` until you remove them; keep them until
+   every consumer has upgraded.
+3. Open a PR. Never push to `main`.
+4. After the PR merges, tag the merged commit with the new version, e.g.
    `v0.2.0`.
-6. Update the tag in the consumer, e.g. `fast-blocked-at` in ghg's
+5. Update the tag in the consumer, e.g. `fast-blocked-at` in ghg's
    `pnpm-workspace.yaml`.
+
+To check where a binary came from: `gh attestation verify
+prebuilds/<platform>/node.abi<N>.node --repo watershed-climate/fast-blocked-at`.
+
+To try a change to `src/` locally before running the workflow, run
+`npm run build:prebuilds` on an Apple Silicon Mac with Docker running. It builds
+and smoke-tests all four binaries the same way, without provenance. Don't commit
+its output; let the workflow rebuild them.
 
 ## Contributing
 
