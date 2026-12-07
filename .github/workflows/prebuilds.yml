@@ -1,0 +1,134 @@
+name: Build prebuilt binaries
+
+# Builds the addon for every shipped platform on GitHub-hosted runners and
+# smoke-tests each binary. When run by hand (workflow_dispatch), it also records
+# build provenance and commits the binaries to prebuilds/ on the branch it ran
+# on. On pull requests that touch the build inputs, it only builds and tests.
+# See "Prebuilt binaries" in README.md.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/prebuilds.yml
+      - .node-version
+      - scripts/**
+      - src/**
+
+permissions:
+  contents: read
+
+env:
+  NODE_GYP: node-gyp@13.1.0
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+            manylinux_arch: x86_64
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            manylinux_arch: aarch64
+          - target: darwin-arm64
+            runner: macos-15
+          - target: darwin-x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+          MANYLINUX_ARCH: ${{ matrix.manylinux_arch }}
+        run: |
+          set -euo pipefail
+          abi="$(node -p process.versions.modules)"
+          dest="prebuilds/$TARGET"
+          mkdir -p "$dest"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # glibc 2.28, the same floor as Node's own Linux builds.
+            docker run --rm \
+              -v "$PWD/src:/in:ro" -v "$PWD/$dest:/out" \
+              -v "$PWD/scripts/build-in-container.sh:/build-in-container.sh:ro" \
+              -e NODE_VERSION="$(node -p process.versions.node)" -e NODE_ARCH="${TARGET#linux-}" \
+              -e NODE_GYP -e ABI="$abi" \
+              "quay.io/pypa/manylinux_2_28_$MANYLINUX_ARCH" bash /build-in-container.sh
+          else
+            npx --yes "$NODE_GYP" rebuild --directory src
+            cp src/build/Release/addon.node "$dest/node.abi$abi.node"
+            strip -x "$dest/node.abi$abi.node"
+            echo "minimum macOS: $(otool -l "$dest/node.abi$abi.node" | awk '/minos/ {print $2; exit}')"
+          fi
+
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            docker run --rm -v "$PWD:/pkg:ro" "node:$(node -p process.versions.node)-bookworm-slim" \
+              node /pkg/scripts/smoke-test.js /pkg
+          else
+            node scripts/smoke-test.js "$PWD"
+          fi
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          subject-path: prebuilds/${{ matrix.target }}/*.node
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuild-${{ matrix.target }}
+          path: prebuilds/${{ matrix.target }}/
+          if-no-files-found: error
+
+  commit:
+    needs: build
+    # Binaries reach main only through a reviewed PR.
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: prebuild-*
+          path: artifacts
+
+      - name: Commit binaries
+        run: |
+          set -euo pipefail
+          for dir in artifacts/prebuild-*; do
+            target="${dir#artifacts/prebuild-}"
+            mkdir -p "prebuilds/$target"
+            cp "$dir"/*.node "prebuilds/$target/"
+          done
+          {
+            echo '### SHA-256'
+            echo '```'
+            sha256sum prebuilds/*/*.node
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          git add prebuilds
+          if git diff --cached --quiet; then
+            echo "Binaries unchanged."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Rebuild prebuilt binaries (run $GITHUB_RUN_ID)"
+          git push
