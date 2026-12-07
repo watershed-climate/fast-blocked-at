@@ -63,9 +63,10 @@ this package runs no install script and needs no compiler.
 Shipped platforms: `darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`.
 The Linux binaries are built in `manylinux_2_28` containers and need glibc 2.28
 or newer, the same as Node 24 itself (Debian 10+, Ubuntu 20.04+, RHEL 8+).
-There are no builds for musl (Alpine) or Windows; on those, or on a Node
-version with no matching binary, `require('fast-blocked-at')` throws an error
-naming the missing platform and ABI.
+There are no builds for musl (Alpine) or Windows. On those, or on a Node
+version with no matching binary, calling the exported function logs a warning
+naming the missing platform and ABI and does nothing else, so block detection
+is off but the process keeps running.
 
 ### When to rebuild
 
